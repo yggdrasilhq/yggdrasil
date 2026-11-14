@@ -296,6 +296,37 @@ fi
 
 rm -f config/hooks/normal/9190-install-intel-arc-sriov-dkms.hook.chroot
 
+# Sid kernel/ZFS compatibility (sid only; the LTS build keeps its own kernel).
+# zfs-dkms 2.4.4 declares Linux-Maximum 7.2 and cannot configure its DKMS
+# module against the 7.3 kernel sid ships ("None of the expected
+# iops->create() interfaces were detected"). The build chroot therefore comes
+# from one fixed snapshot of sid, taken while 7.2.15 was still sid's kernel.
+# Mixing that snapshot with the live mirror produces unsatisfiable
+# dependencies, so the whole build base comes from the snapshot. The image
+# keeps the live sid mirror; the pin in the image's apt config (below) keeps
+# its kernel on the 7.2 series. Remove all of this once sid's zfs-dkms supports
+# the kernel series sid ships.
+if [[ "$WITH_LTS" != "true" ]]; then
+    ZFS_KERNEL_SNAPSHOT="20261107T000000Z"
+    SID_BUILD_MIRROR_ARGS=(
+      --mirror-bootstrap "http://snapshot.debian.org/archive/debian/${ZFS_KERNEL_SNAPSHOT}/"
+      --mirror-chroot "http://snapshot.debian.org/archive/debian/${ZFS_KERNEL_SNAPSHOT}/"
+      --mirror-binary "http://deb.debian.org/debian/"
+    )
+else
+    SID_BUILD_MIRROR_ARGS=()
+fi
+
+# lb config freezes its apt options into config/common, so the build-time
+# relaxation must reach it here, not via an export later. The snapshot's
+# Release files are past Valid-Until; this applies to build-time apt only, and
+# the installed image keeps normal expiry checking. The DPkg hook is not
+# repeated here: 99ygg-zfs-dkms.conf already applies it.
+BUILD_APT_OPTIONS="${APT_OPTIONS:-"--yes -o Acquire::Retries=5"}"
+if [[ "$WITH_LTS" != "true" ]]; then
+    BUILD_APT_OPTIONS+=" -o Acquire::Check-Valid-Until=false"
+fi
+
 lb config \
   --apt apt \
   --apt-recommends false \
@@ -320,8 +351,10 @@ lb config \
   --compression gzip \
   --conffile yggdrasil.config \
   --debian-installer none \
-  --debootstrap-options "--variant=minbase" \
+  --debootstrap-options "--variant=minbase --include=ca-certificates" \
   --distribution unstable \
+  "${SID_BUILD_MIRROR_ARGS[@]}" \
+  --apt-options "$BUILD_APT_OPTIONS" \
   --firmware-binary false \
   --firmware-chroot false \
   --ignore-system-defaults \
@@ -1135,6 +1168,20 @@ EOF
     cp config/archives/kernel-trixie.pref "config/includes.chroot_before_packages/etc/apt/preferences.d/kernel-trixie.pref"
 else
     echo "Using default unstable (sid) kernel packages."
+
+    # Installed image: keep the kernel on the 7.2 series that zfs-dkms 2.4.4
+    # supports, and refuse 7.3 so a later apt upgrade cannot pull in a kernel
+    # that ZFS cannot build against. Remove with the snapshot block above.
+    mkdir -p "config/includes.chroot/etc/apt/preferences.d"
+    cat <<'EOF' > "config/includes.chroot/etc/apt/preferences.d/kernel-zfs-7.2.pref"
+Package: linux-image-amd64 linux-image-* linux-headers-amd64 linux-headers-* linux-kbuild-*
+Pin: version 7.2.*
+Pin-Priority: 1001
+
+Package: linux-image-amd64 linux-image-* linux-headers-amd64 linux-headers-* linux-kbuild-*
+Pin: version 7.3.*
+Pin-Priority: -1
+EOF
 fi
 
 if [[ "$WITH_NVIDIA" == "true" && "$WITH_LTS" != "true" ]]; then
@@ -2626,7 +2673,7 @@ if [[ "$WITH_KDE" == "true" ]]; then
     tee config/hooks/normal/9200-kde.hook.chroot <<'EOF'
 #!/bin/bash
 set -euo pipefail
-apt-get update
+apt-get __KDE_UPDATE_OPTS__update
 DEBIAN_FRONTEND=noninteractive apt-get -y -o APT::Install-Recommends=true install \
   task-kde-desktop \
   sddm \
@@ -2634,6 +2681,15 @@ DEBIAN_FRONTEND=noninteractive apt-get -y -o APT::Install-Recommends=true instal
   konsole \
   systemsettings
 EOF
+    # Build-time only (this hook runs inside the build chroot): on the sid
+    # snapshot base the Release files are past Valid-Until, so the update
+    # needs the same relaxation as BUILD_APT_OPTIONS. LTS builds keep the
+    # normal check.
+    if [[ "$WITH_LTS" != "true" ]]; then
+        sed -i 's|__KDE_UPDATE_OPTS__|-o Acquire::Check-Valid-Until=false |' config/hooks/normal/9200-kde.hook.chroot
+    else
+        sed -i 's|__KDE_UPDATE_OPTS__||' config/hooks/normal/9200-kde.hook.chroot
+    fi
 
     chmod +777 config/hooks/normal/9200-kde.hook.chroot
 
@@ -2642,6 +2698,16 @@ rm -f config/hooks/normal/9201-brave.hook.chroot config/hooks/normal/9201-chromi
 
 # Yggclient apps: latest yggterm release (github) + ynpm user apps.
 echo 'IyEvYmluL2Jhc2gKc2V0IC1ldW8gcGlwZWZhaWwKCiMgTGF0ZXN0IHlnZ3Rlcm0gcmVsZWFzZSAoZ2l0aHViKSDigJQgc3lzdGVtIGJpbmFyaWVzIGluY2wuIHlucG0KY2QgL3RtcApERUJfVVJMPSIkKGN1cmwgLWZzU0wgaHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy95Z2dkcmFzaWxocS95Z2d0ZXJtL3JlbGVhc2VzL2xhdGVzdCB8IGdyZXAgLW9FICciYnJvd3Nlcl9kb3dubG9hZF91cmwiOiAqIlteIl0qeWdndGVybV9bXiJdKl9hbWQ2NFsuXWRlYiInIHwgaGVhZCAtMSB8IGN1dCAtZCciJyAtZjQpIgpbIC1uICIkREVCX1VSTCIgXSB8fCB7IGVjaG8gIm5vIHlnZ3Rlcm0gYW1kNjQgZGViIGZvdW5kIGluIGxhdGVzdCByZWxlYXNlIjsgZXhpdCAxOyB9CmN1cmwgLWZzU0wgLW8gL3RtcC95Z2d0ZXJtLmRlYiAiJERFQl9VUkwiCmRwa2cgLWkgL3RtcC95Z2d0ZXJtLmRlYiB8fCBhcHQtZ2V0IC1mIGluc3RhbGwgLXkKCiMgRmxlZXQgYXB0IHByb3h5IChyZW5kZXJlZCBpbmNsdWRlKSBmb3IgdXNlci1zcGFjZSBmZXRjaGVzCmV4cG9ydCBodHRwc19wcm94eT0iJChhd2sgLUYnIicgJy9odHRwczo6UHJveHkve3ByaW50ICQyOyBleGl0fScgL2V0Yy9hcHQvYXB0LmNvbmYuZC8wMnByb3h5IDI+L2Rldi9udWxsIHx8IHRydWUpIgpleHBvcnQgaHR0cF9wcm94eT0iJChhd2sgLUYnIicgJy9odHRwOjpQcm94eS97cHJpbnQgJDI7IGV4aXR9JyAvZXRjL2FwdC9hcHQuY29uZi5kLzAycHJveHkgMj4vZGV2L251bGwgfHwgdHJ1ZSkiCgojIHlucG0gYXBwcyBmb3IgdGhlIHByb3Zpc2lvbmVkIHVzZXIgKHBlci11c2VyIGluc3RhbGxzLCBub3Qgcm9vdCkKcnVudXNlciAtdSBwaSAtLSAvdXNyL2Jpbi95bnBtIGluc3RhbGwgQHlnZ2hxL3llZGl0IEB5Z2docS95Y2hyb21lIEB5Z2docS95bWFjcyBAeWdnaHEveWRlc2lnbgpybSAtZiAvdG1wL3lnZ3Rlcm0uZGViCg==' | base64 -d > config/hooks/normal/9202-yggclient-apps.hook.chroot
+# The hook reads the fleet proxy from the installed apt conf. Anchor the match to
+# uncommented directives: the shipped 02proxy carries commented examples, and an
+# unanchored match exports a placeholder host that does not resolve in the chroot.
+sed -i -e 's|/https::Proxy/|/^[[:space:]]*Acquire::https::Proxy/|' \
+       -e 's|/http::Proxy/|/^[[:space:]]*Acquire::http::Proxy/|' \
+       config/hooks/normal/9202-yggclient-apps.hook.chroot
+# The user apps are optional: an app missing from the registry (or failing its
+# own install) must not stop the image. ynpm's failures stay visible in the log.
+sed -i -e 's|^\(runuser -u pi -- /usr/bin/ynpm install .*\)$|\1 \|\| echo "yggclient: some ynpm apps did not install; image continues (see the ynpm lines above)"|' \
+       config/hooks/normal/9202-yggclient-apps.hook.chroot
 chmod +755 config/hooks/normal/9202-yggclient-apps.hook.chroot
 
 tee config/hooks/normal/9201-set-users.hook.chroot <<EOF
@@ -2723,9 +2789,9 @@ echo "Build complete. Check for ${IMAGE_NAME}-amd64.hybrid.iso in current direct
   echo "cat > /etc/systemd/system/ygg-cert-sentinel.timer <<'TIMERBODYEOF'"
   cat scripts/assets/ygg-cert-sentinel.timer
   echo 'TIMERBODYEOF'
-  echo 'if [ -n "'"$YGG_CERT_SENTINEL_ENDPOINTS"'" ]; then'
+  echo 'if [ -n "'"${YGG_CERT_SENTINEL_ENDPOINTS:-}"'" ]; then'
   echo '  cat > /etc/ygg/cert-sentinel.env <<ENVEOF'
-  echo 'CERT_SENTINEL_ENDPOINTS="'"$YGG_CERT_SENTINEL_ENDPOINTS"'"'
+  echo 'CERT_SENTINEL_ENDPOINTS="'"${YGG_CERT_SENTINEL_ENDPOINTS:-}"'"'
   echo 'CERT_SENTINEL_MIN_DAYS='"${YGG_CERT_SENTINEL_MIN_DAYS:-10}"
   echo 'ENVEOF'
   echo '  chmod 0644 /etc/ygg/cert-sentinel.env'

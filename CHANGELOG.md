@@ -4,6 +4,24 @@ This file tracks user-visible changes in `yggdrasil`.
 
 ## Unreleased
 
+- builds no longer fail on the kernel/ZFS mismatch in current sid: its
+  zfs-dkms 2.4.4 declares Linux-Maximum 7.2 and cannot configure against
+  the 7.3 kernel sid now ships ("None of the expected iops->create()
+  interfaces were detected"). scripts/mkconfig-core.sh builds the chroot from
+  one fixed snapshot of sid (20261107T000000Z, where 7.2.15 is still the sid
+  kernel), keeps the image on the live mirror, and pins the installed kernel
+  to the 7.2.x series while blocking 7.3, so later upgrades cannot pull in a
+  kernel ZFS cannot build against. Remove it once zfs-dkms in sid supports
+  the kernel series sid ships.
+- the KDE and yggclient profiles build end to end again: the base installs
+  ca-certificates so the Helium HTTPS source verifies; the build-time expiry
+  relaxation reaches the KDE hook's apt update and lb's apt options (the
+  installed image keeps normal expiry checking); the yggclient hook reads the
+  fleet proxy from uncommented apt directives only; the cert-sentinel hook
+  no longer trips set -u when no endpoints are configured (it ships
+  disabled); optional yggclient apps that the registry cannot serve are
+  logged and skipped instead of failing the image.
+
 - fixed the "localhost.localdomain" sudo-alert mail storm (root-caused
   2026-09-28): live-build 2025 leaves the image with an EMPTY /etc/hosts no
   matter what chroot hooks write (its chroot_hosts step runs after the
