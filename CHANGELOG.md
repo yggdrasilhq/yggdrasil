@@ -4,6 +4,11 @@ This file tracks user-visible changes in `yggdrasil`.
 
 ## Unreleased
 
+- scripts/zfs-kernel-pin-check.sh reports whether the sid kernel pin can be
+  retired: it compares sid's kernel series with the Linux-Maximum that sid's
+  zfs-dkms supports (OpenZFS META). Every build prints the verdict. A
+  REMOVABLE verdict means the pin and the snapshot base can be retired.
+
 - builds no longer fail on the kernel/ZFS mismatch in current sid: its
   zfs-dkms 2.4.4 declares Linux-Maximum 7.2 and cannot configure against
   the 7.3 kernel sid now ships ("None of the expected iops->create()

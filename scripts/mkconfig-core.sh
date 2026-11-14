@@ -308,6 +308,10 @@ rm -f config/hooks/normal/9190-install-intel-arc-sriov-dkms.hook.chroot
 # the kernel series sid ships.
 if [[ "$WITH_LTS" != "true" ]]; then
     ZFS_KERNEL_SNAPSHOT="20261107T000000Z"
+    # Operator reminder, read-only and non-fatal: says whether this pin can be
+    # retired now that sid may have caught up. A REMOVABLE verdict means the
+    # build can follow sid again; see scripts/zfs-kernel-pin-check.sh.
+    CHECK_TIMEOUT=20 scripts/zfs-kernel-pin-check.sh || true
     SID_BUILD_MIRROR_ARGS=(
       --mirror-bootstrap "http://snapshot.debian.org/archive/debian/${ZFS_KERNEL_SNAPSHOT}/"
       --mirror-chroot "http://snapshot.debian.org/archive/debian/${ZFS_KERNEL_SNAPSHOT}/"
