@@ -12,9 +12,8 @@ file, rebuilding the server means building the image again and booting it.
 On machines that boot through ZFSBootMenu, a kernel that fails to boot can be worked
 around by picking an older kernel or boot environment from its menu, if one is still on
 the pool. The recovery menu can optionally include wifi and SSH, so you can repair the
-machine from another room. Your
-site-specific values (network, keys, pools, proxy) live in `ygg.local.toml`, which is never
-committed. The repository holds only the machinery.
+machine from another room. Your site-specific values (network, keys, pools, proxy) live in
+`ygg.local.toml`, which is never committed. The repository holds only the machinery.
 
 ## Try it
 
