@@ -11,7 +11,7 @@
 # committed):
 #   SOURCE_DATASETS="pool/data/one pool/data/two ..."
 #   SPOOL=/path/to/spool            # stream files land here
-#   KEEP_EXPORTS=3                  # exports kept per dataset
+#   KEEP_EXPORTS=3                  # streams per chain (one full + incrementals)
 #   STICK_DIR=/path/to/stick-mount  # optional; when present, spool is copied there
 #
 # The exported chain per dataset: one FULL stream of the newest backup
@@ -56,26 +56,37 @@ for SRC in $SOURCE_DATASETS; do
   if [ "$PREV" = "$LATEST" ]; then
     log "up-to-date $NAME @$LATEST"
   else
-    STREAM="$OUT/${NAME}-$(date -u +%Y%m%d)-${LATEST}.zfs"
-    if [ -n "$PREV" ]; then
+    # A chain is one FULL stream plus the incrementals that build on it. Start a new
+    # chain when there is no full stream yet, when the state file is gone, or when the
+    # current chain already holds KEEP_EXPORTS streams; pruning then removes only
+    # streams older than the newest full one, so the spool always restores from empty.
+    NEWEST_FULL="$(ls -1t "$OUT"/${NAME}-*-full-*.zfs 2>/dev/null | head -1)"
+    CHAIN_LEN=0
+    if [ -n "$NEWEST_FULL" ]; then
+      CHAIN_LEN="$(find "$OUT" -maxdepth 1 -name "${NAME}-*.zfs" -newer "$NEWEST_FULL" | wc -l)"
+      CHAIN_LEN=$((CHAIN_LEN + 1))
+    fi
+    if [ -n "$PREV" ] && [ -n "$NEWEST_FULL" ] && [ "$CHAIN_LEN" -lt "$KEEP_EXPORTS" ]; then
+      STREAM="$OUT/${NAME}-$(date -u +%Y%m%d%H%M%S)-incr-${LATEST}.zfs"
       log "incremental $NAME @$PREV..@$LATEST -> $STREAM"
-      zfs send -I "@$PREV" "$SRC@$LATEST" > "$STREAM" || { log "ERR send $NAME"; fail=1; continue; }
+      zfs send -I "@$PREV" "$SRC@$LATEST" > "$STREAM" || { log "ERR send $NAME"; rm -f "$STREAM"; fail=1; continue; }
     else
+      STREAM="$OUT/${NAME}-$(date -u +%Y%m%d%H%M%S)-full-${LATEST}.zfs"
       log "FULL $NAME @$LATEST -> $STREAM"
-      zfs send "$SRC@$LATEST" > "$STREAM" || { log "ERR send $NAME"; fail=1; continue; }
+      zfs send "$SRC@$LATEST" > "$STREAM" || { log "ERR send $NAME"; rm -f "$STREAM"; fail=1; continue; }
+      # The previous chain is no longer needed once a new full stream exists.
+      find "$OUT" -maxdepth 1 -name "${NAME}-*.zfs" ! -newer "$STREAM" ! -path "$STREAM" -print | while read -r old; do
+        log "prune $old"; rm -f "$old"
+      done
     fi
     echo "$LATEST" > "$SPOOL/.state/$NAME"
-    # Prune old exports, keeping the newest KEEP_EXPORTS streams.
-    ls -1t "$OUT"/${NAME}-*.zfs 2>/dev/null | tail -n "+$((KEEP_EXPORTS + 1))" | while read -r old; do
-      log "prune $old"; rm -f "$old"
-    done
   fi
 done
 
 # Manifest: what a recovery boot needs to know, without reading this script.
 {
   echo "# data-snapshot-export manifest — $(date -u +%FT%TZ)"
-  echo "# restore: zfs recv -F <dataset> < full stream, then each incremental in filename order"
+  echo "# restore: zfs recv -F <dataset> < the -full- stream, then each -incr- stream after it in filename order"
   for d in "$SPOOL"/*/; do
     [ -d "$d" ] || continue
     echo "# $(basename "$d")"
