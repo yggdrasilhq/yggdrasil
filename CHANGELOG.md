@@ -4,6 +4,10 @@ This file tracks user-visible changes in `yggdrasil`.
 
 ## Unreleased
 
+- the graphical image builder (`yggdrasil-maker`) and its demo are removed.
+  Images are built and deployed from the command line; the repository no
+  longer ships any UI, so its design notes are gone with it.
+
 - scripts/zfs-kernel-pin-check.sh reports whether the sid kernel pin can be
   retired: it compares sid's kernel series with the Linux-Maximum that sid's
   zfs-dkms supports (OpenZFS META). Every build prints the verdict. A

@@ -59,8 +59,6 @@ config/includes.chroot/root/.ssh/
 .gstack/
 .agents_chat/
 
-# yggdrasil-maker build output
-yggdrasil-maker/target/
 
 # The goliath is born on first mkconfig run — keep it out.
 .build/
