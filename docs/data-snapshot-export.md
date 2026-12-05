@@ -33,7 +33,7 @@ your site setup and are never committed. The script reads `/etc/yggdrasil/data-e
 ```sh
 SOURCE_DATASETS="pool/data/one pool/data/two ..."   # the datasets worth a stick
 SPOOL=/path/to/spool                                # stream files land here
-KEEP_EXPORTS=3                                      # streams kept per dataset
+KEEP_EXPORTS=3                                      # streams per chain: one full plus incrementals
 STICK_DIR=/media/you/stick                          # optional; the spool is mirrored here when the stick is mounted
 ```
 
@@ -44,9 +44,15 @@ names the file that identifies the stick (default `.yggdrasil-stick`).
 
 For each dataset, the script finds its newest `@jewel-` snapshot, the ones made by the live
 replication. A dataset with no such snapshot is skipped with a note to run the daily backup
-first. The first export of a dataset is a full stream; later ones are incremental streams from
-the last exported snapshot. Each stream is written to `SPOOL/<name>/<name>-YYYYMMDD-<snapshot>.zfs`,
-and older streams beyond `KEEP_EXPORTS` are deleted.
+first.
+
+The streams for a dataset form a chain: one full stream, then incremental streams that each build
+on the one before. Every stream lands in `SPOOL/<name>/` with a name that says which kind it is,
+`<name>-<timestamp>-full-<snapshot>.zfs` or `<name>-<timestamp>-incr-<snapshot>.zfs`. A run adds an
+incremental while the current chain is shorter than `KEEP_EXPORTS`. Once the chain is full, or
+when no full stream or state file exists, the run writes a new full stream instead, and only after
+it has succeeded deletes the older chain. The spool therefore always holds exactly one complete
+chain that restores onto an empty pool. A send that fails removes its partial file.
 
 The script then writes `MANIFEST.txt` in the spool, listing what exists with sizes, so whoever is
 holding the stick in an emergency knows what is there without reading the script. If `STICK_DIR`
@@ -66,19 +72,16 @@ the stick is plugged in, the spool mirrors onto it automatically; otherwise the 
 ## Restoring from the stick
 
 Boot the recovery image, then receive the full stream for a dataset followed by each incremental
-stream, in file name order (the date in the name sorts them):
+stream, in file name order (the timestamp in the name sorts them, and the full stream comes first):
 
 ```sh
 cd /path/to/stick/graphs/<name>
 for f in $(ls <name>-*.zfs); do zfs recv -F pool/data/<name> < "$f"; done
 ```
 
-**Check that the chain starts with a full stream.** As the script stands, pruning keeps only the
-newest `KEEP_EXPORTS` streams per dataset and does not start a new full stream, so after enough
-daily exports the original full stream is deleted and the remaining incrementals cannot be
-restored onto an empty pool. `MANIFEST.txt` lists what each dataset directory holds. If the full
-stream is gone, delete that dataset's file in `SPOOL/.state/` so that the next run writes a new
-full stream.
+`MANIFEST.txt` lists what each dataset directory holds. Spools written before chain rotation was
+added contain stream files without the `full` or `incr` marker; the first run of the current script
+starts a fresh chain and removes them.
 
 ## See also
 
