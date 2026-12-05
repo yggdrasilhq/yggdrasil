@@ -1717,7 +1717,7 @@ fail=0
 
 for SRC in "${JEWELS[@]}"; do
   if ! zfs list -H -o name "$SRC" >/dev/null 2>&1; then
-    log "SKIP $SRC (does not exist)"
+    log "ERR $SRC does not exist (renamed or destroyed? fix the dataset list)"; fail=1
     continue
   fi
   DST="$DESTROOT/${SRC#$STRIP_PREFIX}"
