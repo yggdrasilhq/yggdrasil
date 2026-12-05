@@ -9,8 +9,10 @@ worth keeping lives on ZFS storage pools on the disks. Your services run in LXC 
 on those pools. Because the image is built from this repository plus one private settings
 file, rebuilding the server means building the image again and booting it.
 
-If a new kernel fails to boot, ZFSBootMenu offers the previous one. The recovery menu can
-optionally include wifi and SSH, so you can repair the machine from another room. Your
+On machines that boot through ZFSBootMenu, a kernel that fails to boot can be worked
+around by picking an older kernel or boot environment from its menu, if one is still on
+the pool. The recovery menu can optionally include wifi and SSH, so you can repair the
+machine from another room. Your
 site-specific values (network, keys, pools, proxy) live in `ygg.local.toml`, which is never
 committed. The repository holds only the machinery.
 
@@ -33,8 +35,9 @@ cp ventoy.example.toml ventoy.local.toml  # where the stick is mounted
 ./scripts/ventoy-inject.sh
 ```
 
-The script keeps older working images on the stick and makes a known-good one the default
-boot entry, so a bad new build cannot leave you without a way to boot.
+The script keeps older images on the stick alongside new ones and makes the third-latest
+image the default boot entry (the rank is configurable), so a fresh build is not the first
+thing the machine boots.
 
 ## What works and what does not yet
 
