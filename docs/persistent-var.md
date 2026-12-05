@@ -1,5 +1,10 @@
 # A /var that survives the reboot
 
+This page explains the optional persistent `/var`: why a live system needs one, how the boot
+service creates and mounts it, what belongs in it, and how to turn it on. It is for anyone running
+yggdrasil on a machine with a ZFS pool who is tired of losing logs and small fixes at every reboot.
+After reading it you can enable the feature and know what it does and does not protect.
+
 ## The problem with a disposable root
 
 A live ISO gives you a root filesystem that exists only in memory. That
@@ -77,16 +82,16 @@ has no dataset of its own.
 
 ## Enabling it
 
-Site values live in `ygg.local.toml`, never committed:
+Site values live in `ygg.local.toml`, which is never committed:
 
 ```toml
 var_persist_enable = true
 var_persist_dataset = "zroot/var"
 ```
 
-Create the dataset once on the host:
+Create the dataset once on the machine:
 
-```
+```bash
 zfs create -o mountpoint=none zroot/var
 ```
 
@@ -104,4 +109,11 @@ fingered `zfs destroy` takes it down with the rest. It removes the
 small daily losses: the config you forgot to copy, the script you did
 not commit, the journal that would have explained the crash. For the
 big loss you still have the two backup legs, and you should still have
-the two backup legs.
+the two backup legs: replication to a second pool, and
+[stream exports to the recovery stick](data-snapshot-export.md).
+
+## See also
+
+- [Backing up data to the recovery stick](data-snapshot-export.md)
+- [How the image build works](build-system.md), including how a site setting reaches the image
+- [The ZFS block-clone hang](zfs-block-clone-wedge.md)

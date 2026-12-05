@@ -1,102 +1,122 @@
-# Ventoy injection: shipping built ISOs to the boot stick without botching it
+# Shipping images to the Ventoy stick
 
-Dated: 2026-09-26. Written after a real lab incident: the lab machine
-rebooted, Ventoy highlighted an old release by default (a ventoy.json
-written during the Sep 11 build wave had pinned the then-latest ISO and
-never moved on), and the freshest image on the stick came up as
-`localhost` because no site config supplied the real hostname. This
-page specifies the machinery that removes both difficulties from now on.
+This page covers `scripts/ventoy-inject.sh`, the script that copies freshly built ISOs onto a
+Ventoy USB stick, prunes old ones and sets which image the boot menu highlights. It is for anyone
+who boots yggdrasil machines from a stick. After reading it you will know which images survive on
+the stick, which one boots by default, and how to configure the script for your stick.
 
-## The tool
+## Why the injector exists
 
-`scripts/ventoy-inject.sh` is the only sanctioned way to put yggdrasil
-ISOs on the Ventoy stick. Each run:
+The script was written in September 2026 after a real incident. A test machine rebooted, and
+Ventoy highlighted an old release by default: a `ventoy.json` written during an earlier round of
+builds had pinned the then-latest ISO and was never updated. On top of that, the freshest image
+on the stick booted as `localhost`, because the build that produced it had no site settings to
+supply the real hostname. The injector removes both problems. It is the one supported way to put
+yggdrasil ISOs on the stick.
 
-1. mounts the stick (by filesystem label, on `target_host` over ssh when
-   the stick is not plugged into the build host);
-2. copies every timestamped `yggdrasil-*.hybrid.iso` from
-   `iso_source_dir` that the stick does not have yet, together with its
-   `.sha256` sidecar, refusing the copy if it would leave less than
-   `min_free_mb` free;
-3. applies the retention law below, per profile (server and kde
-   independently), deleting the `.sha256` sidecars of pruned ISOs;
-4. rewrites `ventoy/ventoy.json` on the stick (backing up any previous
-   copy to `ventoy.json.bak`) so `VTOY_DEFAULT_IMAGE` pins the
-   `default_rank`-th latest timestamped ISO as the boot-menu default,
-   keeping any extra `VTOY_*` control entries the local config supplies;
-5. unmounts, and prints a copied / pruned / default summary.
+## What each run does
 
-`--dry-run` does every read for real and fakes every mutation. It needs
-the stick already mounted.
+1. Mounts the stick, found by its filesystem label. If the stick is plugged into another machine
+   (`target_host`), it does this over SSH.
+2. Copies every timestamped `yggdrasil-*.hybrid.iso` from `iso_source_dir` that the stick does
+   not have yet, together with its `.sha256` file. It refuses a copy that would leave less than
+   `min_free_mb` free.
+3. Applies the retention rule below, separately for the server and KDE profiles, and deletes the
+   `.sha256` files of the ISOs it prunes.
+4. Rewrites `ventoy/ventoy.json` on the stick, first backing up any previous copy to
+   `ventoy.json.bak`. `VTOY_DEFAULT_IMAGE` pins the `default_rank`-th latest timestamped ISO as
+   the boot menu default, and any extra `VTOY_*` entries from your local config are kept.
+5. Unmounts the stick and prints a summary of what it copied, pruned and set as default.
 
-## The retention law (why it is date-aware)
+`--dry-run` performs every read for real and only pretends to make changes. It needs the stick to
+be mounted already.
 
-During a dev day the build produces ISO after ISO. A naive "keep the
-newest N" rule measures N against that flood and rotates the REAL
-previous working copies off the stick exactly when they matter.
+## The retention rule, and why it looks at dates
 
-The law instead:
+On a day of development the build produces image after image. A simple "keep the newest N" rule
+would count N against that flood and rotate the real previous working copies off the stick at
+exactly the moment you might need them.
 
-- every ISO built TODAY stays (today's work is today's work);
-- the `keep_previous_count` (default 2) most recent ISOs with a build
-  date strictly BEFORE today stay, no matter how many builds today
-  produces. Those are the last working copies, and they cannot be
-  botched by today's build churn;
-- everything older goes.
+The rule is therefore based on build dates:
 
-The build timestamp comes from the FILENAME (`yggdrasil-YYYYMMDDHHMM-*`),
-never from mtime, which copying would rewrite. Names without a valid
-timestamp are never touched and never counted.
+- Every ISO built today stays.
+- The `keep_previous_count` (default 2) most recent ISOs built before today stay, however many
+  builds today produces. These are the last known working copies, and today's builds cannot push
+  them out.
+- Everything older is deleted.
 
-## The default-entry law
+The build time comes from the file name (`yggdrasil-YYYYMMDDHHMM-*`), never from the file's
+modification time, which copying rewrites. Files without a valid timestamp in their name are
+never touched and never counted.
 
-Ventoy's highlighted entry is whatever it last felt like unless
-`VTOY_DEFAULT_IMAGE` pins it. The injector pins the third-latest
-timestamped ISO (`default_rank = 3`). On a normal dev-day stick that is:
-two builds from today above it, then the newest previous-day copy, which
-is exactly the release you want highlighted when the lab machine
-reboots and you are not looking.
+## Which image boots by default
 
-## Config contract
+Unless `VTOY_DEFAULT_IMAGE` pins an entry, Ventoy highlights whichever entry it last chose. The
+injector pins the third-latest timestamped ISO (`default_rank = 3`). On a stick during a normal
+development day, that skips the two builds from today and lands on the newest copy from a
+previous day, which is the release you want highlighted when a machine reboots while you are not
+watching.
 
-Like the build, the injector runs on a gitignored local config:
+## Configuring the injector
 
-- `ventoy.example.toml` is tracked and documents every key;
-- `ventoy.local.toml` is untracked site reality (stick host, mountpoint,
-  stick-side ISO directory, retention numbers, extra control entries).
-  The script refuses to run without it;
-- `ygg.local.toml` is the same contract for the build itself, which is
-  where the hostname lives. A stick ISO booted as `localhost` means the
-  build that produced it had no real `ygg.local.toml`.hostname.
+Like the build, the injector reads a gitignored local settings file:
 
-Two keys deserve care on an existing stick:
+- `ventoy.example.toml` is tracked and documents every key.
+- `ventoy.local.toml` is your untracked copy, with the stick's host, mountpoint, the directory
+  for ISOs on the stick, retention numbers and extra boot menu entries. The script refuses to run
+  without it.
+- `ygg.local.toml` is the same arrangement for the build, and it is where the hostname lives. An
+  ISO from the stick that boots as `localhost` was built without a real `hostname` in
+  `ygg.local.toml`.
 
-- `iso_stick_dir`: the stick may keep its ISOs in a subdirectory (the
-  lab stick uses `/yggdrasil`). `VTOY_DEFAULT_IMAGE` must carry that
-  path, so never change the stick layout without changing the config.
-- `ventoy_<key>` lines: each becomes an extra `VTOY_*` control entry in
-  the rewritten ventoy.json. Read the stick's current ventoy.json before
-  the first injector run and carry its live entries over (menu timeout,
-  secondary menu), or a rewrite silently changes boot behaviour.
+The keys, with their defaults from `ventoy.example.toml`:
 
-## Live-booted target hosts
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `target_host` | `""` | SSH destination of the machine the stick is plugged into; empty means this machine |
+| `usb_mount` | `"/mnt/ventoy"` | Mountpoint of the Ventoy data partition |
+| `usb_label` | `"Ventoy"` | Filesystem label used to find the data partition |
+| `usb_device` | `""` | Explicit device, instead of looking up the label |
+| `skip_mount` | `false` | `true` when `usb_mount` is already mounted |
+| `iso_source_dir` | `"."` | Where built ISOs are found; the build leaves them in the repository root |
+| `iso_stick_dir` | `"/"` | Directory on the stick that holds the ISOs |
+| `keep_previous_count` | `2` | Copies kept from before today |
+| `default_rank` | `3` | The boot menu default is the Nth latest ISO |
+| `min_free_mb` | `4096` | Refuse a copy that would leave less free space than this |
+| `unmount_after` | `true` | Unmount when done, if this run did the mounting |
+| `ventoy_<key>` | unset | Each becomes an extra `VTOY_<KEY>` entry in `ventoy.json` |
 
-When the stick's host is itself live-booted FROM that stick, the Ventoy
-runtime holds the data partition behind device-mapper and a plain
-`mount /dev/sdXN` fails with `Can't open blockdev`. Mount the dm
-passthrough instead: read `dmsetup table`, `mknod` the missing
-`/dev/mapper/<name>` node (major/minor from the table), mount that, then
-run the injector with `skip_mount = true`. This is a boot-state quirk;
-a host booted from disk mounts the partition normally.
+Two keys need care on a stick that is already in use:
 
-## Operator loop
+- `iso_stick_dir`: a stick may keep its ISOs in a subdirectory, such as `/yggdrasil`.
+  `VTOY_DEFAULT_IMAGE` must include that path, so never change the stick's layout without
+  changing the config.
+- `ventoy_<key>` lines: the injector rewrites `ventoy.json`, so read the stick's current
+  `ventoy.json` before the first run and carry its live entries over (for example
+  `ventoy_menu_timeout` or `ventoy_secondary_boot_menu`). Otherwise the rewrite silently changes
+  how the stick boots.
 
-```
-./mkconfig.sh --profile both        # builds both profiles, runs smoke
+## When the machine holding the stick booted from it
+
+If the machine the stick is plugged into was itself booted from that stick, Ventoy holds the data
+partition behind device-mapper, and a plain `mount /dev/sdXN` fails with `Can't open blockdev`.
+Mount the device-mapper passthrough instead: read `dmsetup table`, create the missing
+`/dev/mapper/<name>` node with `mknod` (the major and minor numbers are in the table), mount that,
+and run the injector with `skip_mount = true`. A machine booted from disk mounts the partition
+normally.
+
+## The usual loop
+
+```bash
+sudo ./mkconfig.sh --profile both     # builds both profiles and runs the smoke tests
 ./scripts/ventoy-inject.sh --dry-run
 ./scripts/ventoy-inject.sh
 ```
 
-The repo-root artifact pruning (`scripts/prune-isos.sh`) keeps the build
-tree tidy; the injector owns the stick. They are separate policies for
-separate surfaces and neither reads the other.
+`scripts/prune-isos.sh` separately keeps the ISOs in the repository root tidy. The injector owns
+the stick. They are separate policies for separate places, and neither reads the other.
+
+## See also
+
+- [How the image build works](build-system.md)
+- [Backing up data to the recovery stick](data-snapshot-export.md), which uses the same stick

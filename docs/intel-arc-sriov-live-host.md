@@ -1,25 +1,32 @@
-# Intel Arc SR-IOV live-host build
+# Sharing an Intel Arc GPU with virtual machines (SR-IOV)
 
-This document describes the opt-in `yggdrasil` path for building a live host that can create Intel Arc SR-IOV virtual functions for KVM guests.
+This page describes the optional build path that lets a yggdrasil machine split an Intel Arc GPU
+into virtual functions (VFs), which KVM guests can then use as their own GPU devices. It is for
+people deliberately experimenting with GPU virtualization on Intel Arc. After reading it you can
+enable the path, check after boot that the VFs exist, and tell a configuration problem from a
+hardware or firmware one.
 
-This is a host-side workflow.
-It does not guarantee that a particular guest OS will load a graphics driver for the VF.
+## What this does and does not promise
 
-`yggdrasil` defaults to the stock in-kernel `i915` driver.
-Only enable this document's path if you are deliberately testing the out-of-tree `i915-sriov-dkms` branch for Intel GPU virtualization experiments.
+SR-IOV lets one physical PCIe device (the physical function, or PF) present several virtual
+functions, each of which can be handed to a virtual machine. This path covers the host side only.
+It does not guarantee that any particular guest operating system will load a graphics driver for
+the VF.
 
-## What this build does
+By default yggdrasil uses the stock `i915` driver that ships in the kernel. Enable this path only
+if you are deliberately testing the out-of-tree `i915-sriov-dkms` driver branch for Intel GPU
+virtualization.
 
-When enabled, the build pipeline:
+When enabled, the build:
 
-- appends the required kernel arguments for Intel Arc SR-IOV
-- installs the pinned out-of-tree `i915-sriov-dkms` package into the live image
-- provisions Intel Arc VFs at boot through a dedicated systemd service
-- optionally binds those VFs to `vfio-pci` for guest assignment
+- appends the kernel arguments Intel Arc SR-IOV needs
+- installs a pinned release of the out-of-tree `i915-sriov-dkms` package into the live image
+- creates the Intel Arc VFs at boot with a dedicated systemd service
+- optionally binds those VFs to `vfio-pci` so they can be assigned to guests
 
-## Local config
+## Enabling it
 
-Set these values in your local config file:
+Set these values in your `ygg.local.toml`:
 
 ```toml
 enable_intel_arc_sriov = true
@@ -30,7 +37,7 @@ intel_arc_sriov_device_id = "0x56a0"
 intel_arc_sriov_bind_vfs = "vfio-pci"
 ```
 
-Env-file equivalent:
+If you use an env file of `YGG_*` variables instead, the equivalent is:
 
 ```bash
 YGG_ENABLE_INTEL_ARC_SRIOV="true"
@@ -41,28 +48,28 @@ YGG_INTEL_ARC_SRIOV_DEVICE_ID="0x56a0"
 YGG_INTEL_ARC_SRIOV_BIND_VFS="vfio-pci"
 ```
 
-Notes:
+A few notes on the values:
 
-- leave `intel_arc_sriov_pf_pci` empty to let the boot service autodiscover the PF
-- set it explicitly if you want to pin the host to a known Arc PF such as `0000:83:00.0`
-- `intel_arc_sriov_device_id` defaults to `0x56a0`, which matches Intel Arc A770
-- `intel_arc_sriov_bind_vfs = "vfio-pci"` is the right default for KVM hosts
+- Leave `intel_arc_sriov_pf_pci` empty and the boot service finds the PF by itself. Set it, for
+  example to `0000:83:00.0`, if you want to pin the machine to a known Arc PF.
+- `intel_arc_sriov_device_id` defaults to `0x56a0`, which is the Intel Arc A770.
+- `intel_arc_sriov_bind_vfs = "vfio-pci"` is the right default for a KVM host.
 
-## Boot arguments
+## Kernel arguments
 
-When SR-IOV is enabled, the build appends:
+With SR-IOV enabled, the build appends:
 
 ```text
 intel_iommu=on iommu=pt i915.max_vfs=<vf-count> module_blacklist=xe
 ```
 
-The base build already appends:
+The base build already appends this, whether or not SR-IOV is enabled:
 
 ```text
 i915.enable_guc=3
 ```
 
-## Boot-time provisioning
+## What happens at boot
 
 The image installs and enables:
 
@@ -72,34 +79,26 @@ The image installs and enables:
 
 The service:
 
-1. finds the Intel Arc PF dynamically unless one is explicitly configured
+1. finds the Intel Arc PF, unless one is configured explicitly
 2. resets `sriov_numvfs`
-3. creates the requested VF count
-4. binds VFs to `vfio-pci` if configured
+3. creates the requested number of VFs
+4. binds the VFs to `vfio-pci`, if configured
 
-## BIOS prerequisites
+## Firmware settings to check first
 
-Before you blame Linux, verify the platform is configured to expose the PF correctly:
+Before blaming Linux, check that the firmware (BIOS or UEFI) exposes the PF correctly:
 
 - `Above 4G Decoding = Enabled`
 - `Re-Size BAR Support = Enabled`
 - `SR-IOV Support = Enabled`
 - `IOMMU = Enabled`
 
-If the GPU still comes up without `sriov_numvfs`, the image will now log the live PCIe state it sees, including:
+If the GPU still comes up without `sriov_numvfs`, the service logs the PCIe state it sees,
+including `LnkSta`, `BAR 2`, `Physical Resizable BAR` and `Single Root I/O Virtualization`. That
+is the quickest way to tell apart a bug in Linux or the service, firmware settings that did not
+take effect, and a GPU, slot or platform that is still not exposing SR-IOV.
 
-- `LnkSta`
-- `BAR 2`
-- `Physical Resizable BAR`
-- `Single Root I/O Virtualization`
-
-That is the fastest way to separate:
-
-- Linux/service bugs
-- BIOS prerequisites not actually taking effect
-- a GPU/slot/platform path that still is not exposing SR-IOV
-
-## Validation after boot
+## Checking the result after boot
 
 Check the PF and VF state:
 
@@ -109,7 +108,7 @@ systemctl status ygg-intel-arc-sriov.service
 journalctl -u ygg-intel-arc-sriov.service -b
 ```
 
-If you know the PF address, verify VF creation directly:
+If you know the PF address, check VF creation directly:
 
 ```bash
 cat /sys/bus/pci/devices/0000:83:00.0/sriov_numvfs
@@ -122,35 +121,40 @@ If the service fails with:
 PF 0000:83:00.0 does not expose sriov_numvfs
 ```
 
-then check:
+then look at the device's capabilities:
 
 ```bash
 lspci -s 83:00.0 -vv | egrep 'LnkSta|BAR 2|Resizable BAR|SR-IOV'
 ```
 
-Interpretation:
+How to read the output:
 
-- `Physical Resizable BAR` active is necessary but not sufficient
-- missing `SR-IOV` capability means Linux cannot create VFs for that PF
-- a degraded PCIe link such as `Width x1` is a hardware-path smell and should be fixed before deeper guest work
+- An active `Physical Resizable BAR` is necessary, but not sufficient.
+- A missing `SR-IOV` capability means Linux cannot create VFs for that PF.
+- A degraded PCIe link, such as `Width x1`, points at a hardware path problem. Fix it before
+  going further with guests.
 
-If binding to `vfio-pci` is enabled, verify:
+If binding to `vfio-pci` is enabled, check it with:
 
 ```bash
 lspci -nnk -d 8086:56a0
 lspci -nnk | grep -A3 vfio-pci
 ```
 
-## Practical caveat
+## Limits
 
-This path assumes the host-side Intel Arc SR-IOV DKMS branch works on your kernel.
-That is a host prerequisite only.
+This path assumes the out-of-tree Intel Arc SR-IOV DKMS branch works on your kernel. That is a
+host prerequisite only. Guest support is a separate question; for macOS guests especially, treat
+a working host build as the first milestone, not a guarantee of graphics in the guest.
 
-Guest support is a separate question.
-For macOS guests especially, you should treat the host SR-IOV build as the first milestone, not the final graphics guarantee.
+Also keep in mind:
 
-Also note:
+- Intel does not officially support SR-IOV on the Arc A-Series.
+- The `i915-sriov-dkms` route is an out-of-tree community project.
+- Success on one combination of board, slot and firmware does not imply success on another.
 
-- Intel does not officially support `Arc A-Series` SR-IOV
-- the `i915-sriov-dkms` route is an out-of-tree community path
-- success on one board/slot/firmware combination does not imply success on another
+## See also
+
+- [How the image build works](build-system.md), including how settings reach the image
+- [CHANGELOG.md](../CHANGELOG.md) for the current kernel pin, which the DKMS module must build
+  against

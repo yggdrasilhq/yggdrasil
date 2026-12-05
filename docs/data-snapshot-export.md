@@ -1,49 +1,86 @@
-# The second backup leg: data snapshot export for the recovery stick
+# Backing up data to the recovery stick
 
-The host backup story has two legs:
+This page describes the second of yggdrasil's two backup legs: exporting your most important
+datasets as ZFS stream files so they can travel on the same USB stick that carries the bootable
+ISO. It is for anyone who wants to be able to rebuild a machine and its data from the stick alone.
+After reading it you can configure the export, know where the files end up, and restore from them.
 
-1. **Leg 1: live replication.** A daily incremental ZFS replication of
-   irreplaceable datasets onto a second pool on the same machine
-   (`jewel-backup`). Fast, automatic, and useless if the machine itself is
-   lost.
-2. **Leg 2: the stick.** `scripts/data-snapshot-export.sh` exports each
-   protected dataset's newest backup snapshot as a standalone ZFS **stream
-   file** into a spool directory, so the data can leave the host entirely.
-   The recovery stick (Ventoy) carries the bootable ISO **and** the spool:
-   rebuild the host from the ISO, then restore the data with `zfs recv`.
-   No network, no second pool, no cloud.
+## The two backup legs
 
-## Site configuration (generated, never committed)
+Backups on a yggdrasil machine come in two legs, because each covers a loss the other cannot:
 
-`/etc/yggdrasil/data-export.conf`:
+1. **Live replication.** Every day, the irreplaceable datasets are replicated incrementally to a
+   second pool on the same machine. This is the `jewel-backup` feature, configured with the
+   `jewel_backup_*` keys in `ygg.local.toml` (it runs at 04:30 UTC by default). It is fast and
+   automatic, and useless if the machine itself is lost.
+2. **The stick.** `scripts/data-snapshot-export.sh` exports each protected dataset's newest
+   backup snapshot as a standalone ZFS stream file into a spool directory, so the data can leave
+   the machine entirely. The Ventoy recovery stick carries both the bootable ISO and the spool:
+   you rebuild the machine from the ISO, then restore the data with `zfs recv`. No network, no
+   second pool and no cloud service are needed.
+
+## Why stream files and not a mirrored pool
+
+A stream file is just a file. It survives on any filesystem, copies with `rsync`, and restores on
+any ZFS machine of the same or a newer feature level. The stick stays readable even when the pool
+layout the data came from no longer exists.
+
+## Configuring the export
+
+The repository ships the script. The configuration file and the timer that runs it are part of
+your site setup and are never committed. The script reads `/etc/yggdrasil/data-export.conf`:
 
 ```sh
 SOURCE_DATASETS="pool/data/one pool/data/two ..."   # the datasets worth a stick
 SPOOL=/path/to/spool                                # stream files land here
-KEEP_EXPORTS=3                                      # exports kept per dataset
-STICK_DIR=/media/you/stick                          # optional; mirrors spool when mounted
+KEEP_EXPORTS=3                                      # streams kept per dataset
+STICK_DIR=/media/you/stick                          # optional; the spool is mirrored here when the stick is mounted
 ```
 
-## Cadence
+`SOURCE_DATASETS` and `SPOOL` are required. `KEEP_EXPORTS` defaults to 3. An optional `MARKER`
+names the file that identifies the stick (default `.yggdrasil-stick`).
 
-A systemd timer runs the exporter shortly after the daily replication
-(e.g. `OnCalendar=*-*-* 05:30:00 UTC`), so each export carries that day's
-backup snapshot. When the stick is plugged in (detected by a marker file),
-the spool mirrors onto it automatically; otherwise the spool waits.
+## What a run does
 
-## Restore (from a recovery boot)
+For each dataset, the script finds its newest `@jewel-` snapshot, the ones made by the live
+replication. A dataset with no such snapshot is skipped with a note to run the daily backup
+first. The first export of a dataset is a full stream; later ones are incremental streams from
+the last exported snapshot. Each stream is written to `SPOOL/<name>/<name>-YYYYMMDD-<snapshot>.zfs`,
+and older streams beyond `KEEP_EXPORTS` are deleted.
+
+The script then writes `MANIFEST.txt` in the spool, listing what exists with sizes, so whoever is
+holding the stick in an emergency knows what is there without reading the script. If `STICK_DIR`
+is set and contains the marker file, the spool is mirrored onto the stick under
+`STICK_DIR/graphs/`. Otherwise the files wait in the spool until next time.
+
+Only one export runs at a time, because two concurrent runs would interleave their output into
+the same stream file and produce a corrupt backup. A second run started meanwhile exits without exporting anything.
+The script logs to `/var/log/data-snapshot-export.log`.
+
+## When it should run
+
+Run the export from a systemd timer shortly after the daily replication, for example with
+`OnCalendar=*-*-* 05:30:00 UTC`, so that each export carries that day's backup snapshot. When
+the stick is plugged in, the spool mirrors onto it automatically; otherwise the spool waits.
+
+## Restoring from the stick
+
+Boot the recovery image, then receive the full stream for a dataset followed by each incremental
+stream, in file name order (the date in the name sorts them):
 
 ```sh
-zfs recv -F pool/data/<name> < graphs/<name>/<name>-FULL.zfs
-zfs recv -F pool/data/<name> < graphs/<name>/<name>-incr-*.zfs   # filename order
+cd /path/to/stick/graphs/<name>
+for f in $(ls <name>-*.zfs); do zfs recv -F pool/data/<name> < "$f"; done
 ```
 
-`MANIFEST.txt` in the spool records what exists, with sizes, for the
-version of you that is holding the stick at 3 a.m.
+**Check that the chain starts with a full stream.** As the script stands, pruning keeps only the
+newest `KEEP_EXPORTS` streams per dataset and does not start a new full stream, so after enough
+daily exports the original full stream is deleted and the remaining incrementals cannot be
+restored onto an empty pool. `MANIFEST.txt` lists what each dataset directory holds. If the full
+stream is gone, delete that dataset's file in `SPOOL/.state/` so that the next run writes a new
+full stream.
 
-## Why streams and not a mirrored pool
+## See also
 
-A stream file is just a file: it survives any filesystem, copies with
-`rsync`, and restores on any ZFS machine of the same or newer feature
-level. The stick stays readable even where the pool layout it came from is
-gone.
+- [Shipping images to the Ventoy stick](ventoy-injection.md), for the ISO half of the stick
+- [A /var that survives the reboot](persistent-var.md), which is not a backup

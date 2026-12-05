@@ -1,71 +1,83 @@
-# ZFS block-clone txg wedge: failure mode, mitigation, watchdog
+# The ZFS block-clone hang: symptoms, mitigation and watchdog
 
-## Failure mode
+This page describes a failure in ZFS 2.4.x where block cloning can leave a pool unable to finish
+writing, what the yggdrasil image does to prevent and detect it, and what to do if it happens
+anyway. It is for anyone running yggdrasil on ZFS 2.4.x. After reading it you will recognise the
+hang, know why big copies should use `dd`, and have a checklist for when the watchdog raises the
+alarm.
 
-On zfs 2.4.x, block cloning (`copy_file_range(2)`, `cp --reflink`, and
-some tools' automatic fast-copy paths) can park a transaction group in
-the **quiesced-never-syncs** state: the txg reaches `Q` in
+## What goes wrong
+
+ZFS writes data in batches called transaction groups (txgs). Each one moves through stages until
+it is committed to disk. On ZFS 2.4.x, block cloning can leave a transaction group stuck after it
+has been quiesced, so that it never syncs. Block cloning is what `copy_file_range(2)`,
+`cp --reflink`, and some tools' automatic fast-copy paths use. In
 
 ```
 /proc/spl/kstat/zfs/<pool>/txgs
 ```
 
-and never reaches `C`. From that moment every write on the pool stalls
-in uninterruptible sleep (D state):
+the stuck group reaches state `Q` and never reaches `C`. From then on, every write to the pool
+stalls in uninterruptible sleep (state `D`), and the machine degrades:
 
-- load average climbs (D-state processes count), ssh eventually stops
-  accepting logins while the host still answers ping
-- reads degrade over minutes to well under 1 MB/s: ARC cannot evict
-  dirty data that cannot sync
-- `zpool sync <pool>` hangs unkillably; killing the writers does **not**
-  drain the txg
-- recovery observed: only a reboot (`reboot -f`; a clean `reboot` hangs
-  on unmounts). After reboot the pool imports clean, no data errors.
+- The load average climbs, because processes in state `D` count towards it. Eventually SSH stops
+  accepting logins while the machine still answers ping.
+- Reads slow over a few minutes to well under 1 MB/s, because the cache cannot evict dirty data
+  that cannot be synced.
+- `zpool sync <pool>` hangs and cannot be killed. Killing the processes that were writing does
+  not release the stuck group.
+- The only recovery seen so far is a reboot, and it has to be `reboot -f`, because a clean
+  `reboot` hangs while unmounting. After the reboot the pool imports cleanly with no data errors.
 
-Reproduced twice on zfs 2.4.2 with multi-GB image copies where the copy
-itself completed but subsequent small writes into the cloned file sat in
-the wedged txg. The trigger is the block-clone path: plain `cp` on a
-2.4.x pool uses `copy_file_range`, which is a clone: **there is no safe
-"plain cp" on an affected pool**.
+This was reproduced twice on ZFS 2.4.2 with copies of disk images several gigabytes in size. The
+copy itself completed, but later small writes into the cloned file sat in the stuck group. The
+trigger is the block-clone path, and on an affected pool a plain `cp` uses `copy_file_range`,
+which clones. There is no safe "plain cp" on such a pool.
 
-## Mitigations shipped in this ISO
+## What the image does about it
 
-1. **Block cloning disabled at module level**
-   (`/etc/modprobe.d/zfs-bclone.conf`):
+The image ships two defences.
 
-   ```
-   options zfs zfs_bclone_enabled=0
-   ```
+**Block cloning is turned off in the ZFS module**, in `/etc/modprobe.d/zfs-bclone.conf`:
 
-   `copy_file_range` falls back to a plain copy. Big-image copies should
-   still use `dd` (deterministic, no hidden fast paths):
+```
+options zfs zfs_bclone_enabled=0
+```
 
-   ```
-   dd if=src of=dst bs=4M status=none
-   ```
+With that set, `copy_file_range` falls back to an ordinary copy. Large image copies should still
+use `dd`, which behaves predictably and has no hidden fast paths:
 
-   If a future zfs release fixes the quiesce path, drop the override and
-   re-test with a large `cp` before trusting it.
+```bash
+dd if=src of=dst bs=4M status=none
+```
 
-2. **`ygg-txg-watchdog.service`/`.timer`** (1-minute cadence): tracks the
-   highest committed txg per pool; if it stops advancing for 15 minutes
-   while a pending (Q/S) txg exists, it logs one `kern.crit` line
-   (`journalctl -t ygg-txg-watchdog`) and touches `/run/ygg-txg-stuck`.
-   An idle pool never alarms (no pending txgs). Detection only: decide
-   escalation separately.
+If a future ZFS release fixes the problem, remove the override and test with a large `cp` before
+trusting it.
 
-## Operator playbook when the watchdog fires
+**A watchdog watches for the hang.** `ygg-txg-watchdog.service` and its timer run every minute
+and track the highest committed transaction group on each pool. If that number stops moving for
+15 minutes while a pending group (in state `Q` or `S`) exists, the watchdog logs one `kern.crit`
+line, which you can read with `journalctl -t ygg-txg-watchdog`, and creates `/run/ygg-txg-stuck`.
+An idle pool has no pending groups, so it never raises the alarm. The watchdog only detects the
+problem; deciding how to respond is up to you.
 
-1. Confirm: `tail /proc/spl/kstat/zfs/*/txgs`: a txg sitting in `Q`
-   while the committed counter is frozen is the signature.
-2. Stop new writers to the affected pool. Killing existing writers has
-   NOT historically drained the txg.
-3. Plan a reboot window (`reboot -f` from console; sshd may already be
-   dead). Buffered guest/VM writes are lost; qcow metadata survives.
-4. After reboot: check `zpool status` for errors, and leave
-   `zfs_bclone_enabled=0` in place.
+## What to do when the watchdog fires
 
-## Site wiring (not committed)
+1. Confirm the hang with `tail /proc/spl/kstat/zfs/*/txgs`. A group sitting in `Q` while the
+   committed counter stays frozen is the signature.
+2. Stop new writes to the affected pool. Killing the existing writers has not released the stuck
+   group in the past.
+3. Plan a reboot with `reboot -f` from the console, since SSH may already be unusable. Writes
+   still buffered inside virtual machine guests are lost, but qcow metadata survives.
+4. After the reboot, check `zpool status` for errors, and leave `zfs_bclone_enabled=0` in place.
 
-The watchdog and the module override ship in the ISO. Big-copy
-discipline (`dd` for images) lives in your ops docs, not in code.
+## What is not in the repository
+
+The watchdog and the module setting ship in the ISO. The habit of copying images with `dd` is an
+operating practice, so record it in your own operations notes; nothing in the code enforces it.
+
+## See also
+
+- [A /var that survives the reboot](persistent-var.md), which keeps the watchdog's journal entries
+  across the forced reboot
+- [How the image build works](build-system.md)
