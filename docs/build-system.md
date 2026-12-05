@@ -120,3 +120,22 @@ Debug/fix procedure:
 - A real incident: the parameter survived four reboots and a ZBM
   regeneration because it rode this property on the pool root, the boot
   environment, and ~50 hourly snapshots. A recursive `zfs set` swept all 51 datasets.
+
+## From the old README
+
+These notes were on the front page before the README was rewritten for
+newcomers; they are kept here unchanged.
+
+- **Recovery-first**: ZFSBootMenu with optional wifi + ssh in the boot
+  image. The old kernel boots when the new one dies, and you fix the host
+  from your desk.
+- **Site-private, repo-public**: one `ygg.local.toml` carries your proxy,
+  keys, pools, and network. The repo carries the machinery and never your
+  values.
+- **Agent-native**: an agent with shell access can build, test, and ship
+  the ISO end to end — see `.agents/skills/yggdrasil-iso/`.
+
+The injector keeps the stick's last-working copies with a date-aware
+retention rule (a dev day of fresh builds can never rotate them off) and
+pins the boot-menu default to the third-latest ISO. Spec:
+[ventoy-injection.md](ventoy-injection.md).
